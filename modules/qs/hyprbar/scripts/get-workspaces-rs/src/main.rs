@@ -1,7 +1,9 @@
-use hyprland::data::{Workspace, Workspaces, Monitors};
-use hyprland::shared::{HyprData, HyprDataActive, HyprDataVec};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::env;
+use std::fs;
+use std::path::PathBuf;
+use std::process::{exit, Command};
+use std::time::SystemTime;
 
 #[derive(Serialize)]
 struct WorkspaceOut {
@@ -13,58 +15,159 @@ struct WorkspaceOut {
     dummy: bool,
 }
 
-fn main() {
-    let args: Vec<String> = env::args().collect();
-    if args.len() != 4 {
-        eprintln!("Usage: {} <group_name> <dynamic_visibility 0/1> <reversed 0/1>", args[0]);
-        return;
+#[derive(Deserialize)]
+struct WsRef {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    id: i32,
+}
+
+#[derive(Deserialize)]
+struct HyprWorkspace {
+    // special workspaces have no id in new Hyprland
+    #[serde(default)]
+    id: Option<i32>,
+    name: String,
+    #[serde(default)]
+    windows: i32,
+}
+
+#[derive(Deserialize)]
+struct HyprMonitor {
+    #[serde(default)]
+    focused: bool,
+    #[serde(rename = "activeWorkspace")]
+    active_workspace: WsRef,
+    #[serde(rename = "specialWorkspace", default)]
+    special_workspace: Option<WsRef>,
+}
+
+fn find_signature() -> Option<String> {
+    let runtime_dir: String = env::var("XDG_RUNTIME_DIR").ok()?;
+    let hypr_dir: PathBuf = PathBuf::from(runtime_dir).join("hypr");
+
+    if let Ok(sig) = env::var("HYPRLAND_INSTANCE_SIGNATURE") {
+        if hypr_dir.join(&sig).exists() {
+            return Some(sig);
+        }
     }
 
-    let group_name = &args[1];
-    let dynamic_visibility = args[2] == "1";
-    let reversed = args[3] == "1";
+    // env stale (hyprland restarted): pick newest instance dir
+    let mut newest: Option<(SystemTime, String)> = None;
+    for entry in fs::read_dir(&hypr_dir).ok()?.flatten() {
+        let modified: SystemTime = match entry.metadata().and_then(|m| m.modified()) {
+            Ok(t) => t,
+            Err(_) => continue,
+        };
+        let name: String = entry.file_name().to_string_lossy().to_string();
+        if newest.as_ref().map_or(true, |(t, _)| modified > *t) {
+            newest = Some((modified, name));
+        }
+    }
+    newest.map(|(_, name)| name)
+}
 
-    let all_workspaces = Workspaces::get().map(|w| w.to_vec()).unwrap_or_default();
-    let all_monitors = Monitors::get().map(|m| m.to_vec()).unwrap_or_default();
-    let active_ws = Workspace::get_active();
-    let active_ws_id = active_ws.as_ref().map(|w| w.id).unwrap_or(-1);
-    let active_ws_name = active_ws.map(|w| w.name).unwrap_or_default();
+fn hyprctl_json<T: for<'de> Deserialize<'de>>(sig: &str, what: &str) -> Result<T, String> {
+    let out = Command::new("hyprctl")
+        .args(["-i", sig, "-j", what])
+        .output()
+        .map_err(|e| format!("hyprctl spawn failed: {e}"))?;
+
+    if !out.status.success() {
+        return Err(format!(
+            "hyprctl {what} failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+
+    serde_json::from_slice(&out.stdout).map_err(|e| {
+        format!(
+            "parse {what} failed: {e}\nraw: {}",
+            String::from_utf8_lossy(&out.stdout)
+        )
+    })
+}
+
+fn run() -> Result<(), String> {
+    let args: Vec<String> = env::args().collect();
+    if args.len() != 4 {
+        return Err(format!(
+            "Usage: {} <group_name> <dynamic_visibility 0/1> <reversed 0/1>",
+            args[0]
+        ));
+    }
+
+    let group_name: String = args[1].to_lowercase();
+    let dynamic_visibility: bool = args[2] == "1";
+    let reversed: bool = args[3] == "1";
+
+    let sig: String = find_signature().ok_or("no hyprland instance found")?;
+    let all_workspaces: Vec<HyprWorkspace> = hyprctl_json(&sig, "workspaces")?;
+    let all_monitors: Vec<HyprMonitor> = hyprctl_json(&sig, "monitors")?;
+
+    let active_ws_id: i32 = all_monitors
+        .iter()
+        .find(|m| m.focused)
+        .map(|m| m.active_workspace.id)
+        .unwrap_or(-1);
 
     let visible_workspace_ids: Vec<i32> = all_monitors
         .iter()
         .map(|m| m.active_workspace.id)
         .collect();
 
+    let active_special_names: Vec<String> = all_monitors
+        .iter()
+        .filter_map(|m| m.special_workspace.as_ref())
+        .filter(|s| !s.name.is_empty())
+        .map(|s| s.name.clone())
+        .collect();
+
     let mut output_list: Vec<WorkspaceOut> = Vec::new();
 
     match group_name.as_str() {
         "left" | "right" => {
-            let (min_range, max_range) = if group_name == "left" { (1, 5) } else { (6, 10) };
+            let (min_range, max_range): (i32, i32) = if group_name == "left" {
+                (1, 5)
+            } else {
+                (6, 10)
+            };
             let range = min_range..=max_range;
-            
-            let min_occupied_in_group = all_workspaces.iter()
-                .filter(|w| range.contains(&w.id) && w.windows > 0)
-                .map(|w| w.id)
+
+            let min_occupied_in_group: i32 = all_workspaces
+                .iter()
+                .filter(|w| w.windows > 0)
+                .filter_map(|w| w.id)
+                .filter(|id| range.contains(id))
                 .min()
                 .unwrap_or(max_range + 1);
 
-            let monitor_visible_in_group = visible_workspace_ids.iter()
+            let monitor_visible_in_group: i32 = visible_workspace_ids
+                .iter()
                 .filter(|&&id| range.contains(&id))
                 .min()
-                .cloned()
+                .copied()
                 .unwrap_or(max_range + 1);
-            
-            let visibility_threshold = min_occupied_in_group.min(monitor_visible_in_group);
+
+            let visibility_threshold: i32 = min_occupied_in_group.min(monitor_visible_in_group);
 
             for id in range {
-                let ws_data = all_workspaces.iter().find(|w| w.id == id);
-                let windows = ws_data.map(|w| w.windows as i32).unwrap_or(0);
-                
-                let is_active = id == active_ws_id;
-                let is_visible = visible_workspace_ids.contains(&id);
-                let is_occupied = windows > 0;
+                let windows: i32 = all_workspaces
+                    .iter()
+                    .find(|w| w.id == Some(id))
+                    .map(|w| w.windows)
+                    .unwrap_or(0);
 
-                if !dynamic_visibility || id >= visibility_threshold || is_occupied {
+                let is_active: bool = id == active_ws_id;
+                let is_visible: bool = visible_workspace_ids.contains(&id);
+                let is_occupied: bool = windows > 0;
+
+                if !dynamic_visibility
+                    || id >= visibility_threshold
+                    || is_occupied
+                    || is_visible
+                {
                     output_list.push(WorkspaceOut {
                         id,
                         name: id.to_string(),
@@ -77,16 +180,19 @@ fn main() {
             }
         }
         "special" => {
-            for ws in all_workspaces.iter().filter(|w| w.id < 0 || w.name.starts_with("special:")) {
-                let is_active = ws.name == active_ws_name;
-                let is_occupied = ws.windows > 0;
-                
+            let specials = all_workspaces
+                .iter()
+                .filter(|w| w.name.starts_with("special:"));
+
+            for (index, ws) in specials.enumerate() {
+                // no id in new Hyprland → fake negative id. Key on name in QML.
+                let fallback_id: i32 = -1 - index as i32;
                 output_list.push(WorkspaceOut {
-                    id: ws.id,
+                    id: ws.id.unwrap_or(fallback_id),
                     name: ws.name.replace("special:", ""),
-                    windows: ws.windows as i32,
-                    active: is_active,
-                    occupied: is_occupied,
+                    windows: ws.windows,
+                    active: active_special_names.contains(&ws.name),
+                    occupied: ws.windows > 0,
                     dummy: false,
                 });
             }
@@ -98,7 +204,14 @@ fn main() {
         output_list.reverse();
     }
 
-    if let Ok(json) = serde_json::to_string(&output_list) {
-        println!("{}", json);
+    let json: String = serde_json::to_string(&output_list).map_err(|e| e.to_string())?;
+    println!("{json}");
+    Ok(())
+}
+
+fn main() {
+    if let Err(e) = run() {
+        eprintln!("workspace-widget: {e}");
+        exit(1);
     }
 }
