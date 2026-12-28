@@ -73,7 +73,7 @@ PanelWindow { id: statusBar
 
                     width: 10
                     height: 2
-                    color: "#CDD6F4"
+                    color: "#9399B2"
                 }
 
                 Clock { id: date

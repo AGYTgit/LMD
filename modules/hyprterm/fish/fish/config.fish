@@ -2,6 +2,7 @@ set -g fish_greeting ""
 
 source "$HOME/.dotfiles/LMD/variables/path.env"
 
+set -gx SSH_AUTH_SOCK "$XDG_RUNTIME_DIR/ssh-agent.socket"
 set -Ux LIBVIRT_DEFAULT_URI qemu:///system
 
 COMPLETE=fish tms | source

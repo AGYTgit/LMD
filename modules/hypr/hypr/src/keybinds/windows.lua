@@ -2,6 +2,11 @@
 hl.bind("ALT + mouse:272", hl.dsp.window.drag(), { mouse = true })
 hl.bind("ALT + mouse:273", hl.dsp.window.resize(), { mouse = true })
 
+-- fun
+hl.bind("ALT + Q", hl.dsp.window.close())
+hl.bind("ALT + V", hl.dsp.window.float())
+hl.bind("ALT + W", hl.dsp.window.fullscreen())
+
 -- focus
 hl.bind("ALT + H", hl.dsp.focus({ direction = "left" }))
 hl.bind("ALT + L", hl.dsp.focus({ direction = "right" }))
