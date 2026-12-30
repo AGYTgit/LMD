@@ -6,11 +6,6 @@ hl.bind("ALT + SEMICOLON", hl.dsp.exec_cmd(vars.terminal))
 hl.bind("ALT + SPACE", hl.dsp.exec_cmd(vars.menu))
 hl.bind("ALT + I", hl.dsp.exec_cmd(vars.menu))
 
--- fun
-hl.bind("ALT + Q", hl.dsp.window.close())
-hl.bind("ALT + V", hl.dsp.window.float())
-hl.bind("ALT + W", hl.dsp.window.fullscreen())
-
 -- cycle layout
 hl.bind("ALT + SHIFT + A", hl.dsp.exec_cmd("hyprctl switchxkblayout current next"))
 

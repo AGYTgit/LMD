@@ -94,7 +94,7 @@ return {
 			},
 			pickers = {
 				find_files = {
-                    find_command = { "fd", "--type", "f", "--strip-cwd-prefix", "--no-ignore", "--hidden" },
+                    find_command = { "fd", "--type", "f", "--strip-cwd-prefix", "--hidden", "--exclude", ".git" --[[, "--no-ignore" ]] },
 					prompt_title = "Files",
 					results_title = "",
 					entry_maker = function(entry)
